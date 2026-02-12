@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Web FPS - Shooting Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 10px; height: 10px; border: 2px solid #0f0;
+            transform: translate(-50%, -50%); pointer-events: none;
+        }
+        #instructions {
+            position: absolute; top: 10px; left: 10px;
+            color: white; font-family: sans-serif;
+            background: rgba(0,0,0,0.5); padding: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="instructions">クリックで開始！<br>WASDで移動 / 左クリックで射撃</div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- シーン・カメラの設定 ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x222222);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const light = new THREE.DirectionalLight(0xffffff, 1);
+        light.position.set(5, 10, 7.5);
+        scene.add(light);
+        scene.add(new THREE.AmbientLight(0x404040));
+
+        // --- 地面とターゲット ---
+        const floor = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), new THREE.MeshPhongMaterial({ color: 0x333333 }));
+        floor.rotation.x = -Math.PI / 2;
+        scene.add(floor);
+
+        const targets = [];
+        for(let i=0; i<15; i++) {
+            const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshPhongMaterial({ color: 0xff0000 }));
+            box.position.set(Math.random()*40-20, 1, Math.random()*40-20);
+            scene.add(box);
+            targets.push(box);
+        }
+
+        // --- 銃の作成（カメラに固定） ---
+        const gunGeometry = new THREE.BoxGeometry(0.1, 0.1, 0.5);
+        const gunMaterial = new THREE.MeshPhongMaterial({ color: 0x555555 });
+        const gun = new THREE.Mesh(gunGeometry, gunMaterial);
+        // カメラの子要素として追加することで、常に視点についてくるようにする
+        gun.position.set(0.2, -0.2, -0.5); 
+        camera.add(gun);
+        scene.add(camera);
+
+        // --- 操作設定 ---
+        const controls = new PointerLockControls(camera, document.body);
+        document.body.addEventListener('click', () => {
+            if (controls.isLocked) {
+                shoot(); // ロック中は射撃
+            } else {
+                controls.lock(); // ロックして開始
+            }
+        });
+
+        // --- 射撃機能 ---
+        const bullets = [];
+        function shoot() {
+            const bullet = new THREE.Mesh(
+                new THREE.SphereGeometry(0.05, 8, 8),
+                new THREE.MeshBasicMaterial({ color: 0xffff00 })
+            );
+            
+            // 弾の初期位置を銃口付近にする
+            bullet.position.copy(camera.position);
+            
+            // 弾の飛ぶ方向を計算
+            const direction = new THREE.Vector3();
+            camera.getWorldDirection(direction);
+            
+            bullets.push({ mesh: bullet, dir: direction });
+            scene.add(bullet);
+
+            // 3秒後に弾を消す（メモリ節約）
+            setTimeout(() => {
+                scene.remove(bullet);
+                bullets.shift();
+            }, 3000);
+        }
+
+        // --- 移動管理 ---
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        document.addEventListener('keydown', (e) => {
+            if(e.code === 'KeyW') moveForward = true;
+            if(e.code === 'KeyS') moveBackward = true;
+            if(e.code === 'KeyA') moveLeft = true;
+            if(e.code === 'KeyD') moveRight = true;
+        });
+        document.addEventListener('keyup', (e) => {
+            if(e.code === 'KeyW') moveForward = false;
+            if(e.code === 'KeyS') moveBackward = false;
+            if(e.code === 'KeyA') moveLeft = false;
+            if(e.code === 'KeyD') moveRight = false;
+        });
+
+        // --- ループ処理 ---
+        const velocity = new THREE.Vector3();
+        let prevTime = performance.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            if (controls.isLocked) {
+                // 移動計算
+                velocity.x -= velocity.x * 10.0 * delta;
+                velocity.z -= velocity.z * 10.0 * delta;
+
+                const dirZ = Number(moveForward) - Number(moveBackward);
+                const dirX = Number(moveRight) - Number(moveLeft);
+                
+                if (dirZ !== 0) velocity.z -= dirZ * 150.0 * delta;
+                if (dirX !== 0) velocity.x -= dirX * 150.0 * delta;
+
+                controls.moveRight(-velocity.x * delta);
+                controls.moveForward(-velocity.z * delta);
+
+                // 弾の移動と当たり判定
+                bullets.forEach((b, index) => {
+                    b.mesh.position.addScaledVector(b.dir, 1.0); // 弾速
+
+                    // 各ターゲットとの当たり判定
+                    targets.forEach((target) => {
+                        if (b.mesh.position.distanceTo(target.position) < 1.2) {
+                            target.position.set(0, -100, 0); // 当たったら消す（地面の下へ）
+                        }
+                    });
+                });
+            }
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
